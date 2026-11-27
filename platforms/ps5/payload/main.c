@@ -71,13 +71,38 @@ list_mods(char *out, size_t n) {
 
 int
 main(int argc, char *argv[]) {
-    const char *name = (argc >= 2 && argv[1] && argv[1][0]) ? argv[1]
-                                                            : "eboot.bin";
+    /* argv[1] may be a mode flag (--jit-selftest), else the process-name override. */
+    const char *mode = NULL;
+    int ai = 1;
+    if (argc >= 2 && argv[1] && argv[1][0] == '-' && argv[1][1] == '-') {
+        mode = argv[1];
+        ai = 2;
+    }
+    const char *name = (argc > ai && argv[ai] && argv[ai][0]) ? argv[ai] : "eboot.bin";
+
+    /* The ELF loader this payload is sent to (and Padpilot) streams the ELF with no argv, so the mode
+     * flag above is unreachable that way. Build with -DSHVI_FORCE_JIT_SELFTEST for an image that runs the
+     * W^X self-test unconditionally (shvi_jit_selftest.elf). */
+#ifdef SHVI_FORCE_JIT_SELFTEST
+    mode = "--jit-selftest";
+#endif
 
     pid_t pid = find_game(name);
     if (pid < 0) {
         notify("shvi: game process not found");
         return 1;
+    }
+
+    if (mode && !strcmp(mode, "--jit-selftest")) {
+        /* Prove the W^X code-mapping primitive in the game, touching no game code. */
+        int64_t val = 0;
+        int rc = inject_jit_selftest(pid, &val);
+        if (rc)
+            notify("shvi: jit selftest failed (pid %d, rc %d)", pid, rc);
+        else
+            notify("shvi: jit selftest OK, stub returned %#llx (expect 0x5176), game alive",
+                   (long long)(unsigned long long)val);
+        return rc ? 3 : 0;
     }
 
     /* The directory is created by us (the payload has fs access); the target

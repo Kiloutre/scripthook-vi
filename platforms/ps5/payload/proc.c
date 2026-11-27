@@ -10,6 +10,28 @@
 #include <sys/sysctl.h>
 #include <sys/user.h>
 
+/* Resolve a process's app title id (e.g. "PPSA38500"). Provided by libkernel;
+ * the layout of the info block follows the SDK's ps sample / the probe. Returns
+ * "" into `out` on any failure, so the selection policy just skips the field. */
+int sceKernelGetAppInfo(pid_t pid, void *info);
+
+static void
+read_title(pid_t pid, char *out, size_t out_sz) {
+    struct {
+        uint32_t app_id;
+        uint64_t unk;
+        char     title_id[14];
+        char     pad[0x3c];
+    } ai;
+    memset(&ai, 0, sizeof(ai));
+    if (pid > 0 && sceKernelGetAppInfo(pid, &ai) == 0) {
+        ai.title_id[sizeof(ai.title_id) - 1] = '\0';
+        snprintf(out, out_sz, "%s", ai.title_id);
+    } else {
+        out[0] = '\0';
+    }
+}
+
 pid_t
 find_game(const char *name) {
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
@@ -46,6 +68,7 @@ find_game(const char *name) {
         ents[n].pid = ki->ki_pid;
         snprintf(ents[n].comm, sizeof(ents[n].comm), "%s", ki->ki_comm);
         snprintf(ents[n].tdname, sizeof(ents[n].tdname), "%s", ki->ki_tdname);
+        read_title(ki->ki_pid, ents[n].title, sizeof(ents[n].title));
         n++;
     }
 

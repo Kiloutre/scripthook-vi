@@ -278,3 +278,57 @@ inject_write_line(pid_t pid, const char *path, const char *line,
     remote_end(&c);
     return 0;
 }
+
+/* ---- W^X JIT self-test: map a page, make it executable via the kernel, run a stub --------------- */
+
+int
+inject_jit_selftest(pid_t pid, int64_t *out_val) {
+    remote_ctx c;
+    if (remote_begin(&c, pid)) {
+        remote_end(&c);
+        return -1;
+    }
+
+    intptr_t fn_mmap = resolve(pid, "mmap");
+    intptr_t fn_munmap = resolve(pid, "munmap");
+    if (!fn_mmap) {
+        klog_printf("shvi: resolve mmap failed\n");
+        remote_end(&c);
+        return -2;
+    }
+
+    const size_t len = 0x4000;
+    int ok = 0;
+    int64_t addr = remote_call(&c, fn_mmap, 0, len, PROT_READ | PROT_WRITE,
+                               MAP_ANONYMOUS | MAP_PRIVATE, (uint64_t)-1, 0, &ok);
+    if (!ok || addr == -1 || addr == 0) {
+        klog_printf("shvi: remote mmap failed (ok=%d addr=%#llx)\n", ok, (long long)addr);
+        remote_end(&c);
+        return -3;
+    }
+
+    /* mov eax, 0x5176 ; ret */
+    static const uint8_t stub[] = {0xB8, 0x76, 0x51, 0x00, 0x00, 0xC3};
+    if (kernel_proc_copyin(pid, stub, (intptr_t)addr, sizeof(stub))) {
+        klog_printf("shvi: copyin stub failed\n");
+        remote_call(&c, fn_munmap, (uint64_t)addr, len, 0, 0, 0, 0, &ok);
+        remote_end(&c);
+        return -4;
+    }
+
+    /* Flip the page to R-X through the kernel. The W^X *syscall* (mprotect) would reject PROT_EXEC on an
+     * anonymous page; writing the page-table protection from the kernel does not go through that check. */
+    if (kernel_mprotect(pid, (intptr_t)addr, len, PROT_READ | PROT_EXEC)) {
+        klog_printf("shvi: kernel_mprotect R-X failed\n");
+        remote_call(&c, fn_munmap, (uint64_t)addr, len, 0, 0, 0, 0, &ok);
+        remote_end(&c);
+        return -5;
+    }
+
+    int64_t val = remote_call(&c, (intptr_t)addr, 0, 0, 0, 0, 0, 0, &ok);
+    if (out_val) *out_val = val;
+
+    if (fn_munmap) remote_call(&c, fn_munmap, (uint64_t)addr, len, 0, 0, 0, 0, &ok);
+    remote_end(&c);
+    return ok ? 0 : -6;
+}

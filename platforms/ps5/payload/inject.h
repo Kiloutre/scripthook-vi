@@ -26,4 +26,11 @@
 int inject_write_line(pid_t pid, const char *path, const char *line,
                       int64_t *out_fd);
 
+/* W^X JIT self-test: in the target, map an anonymous page, write a tiny `return 0x5176` stub into it,
+ * flip it to R-X with kernel_mprotect (a kernel page-table write, which the W^X *syscall* check cannot
+ * veto), remote-call it, and return its result in *out_val (expect 0x5176). Proves the code-mapping
+ * primitive the hooks rely on, without touching any game code. Returns 0 on success, negative on error;
+ * never leaves the target stopped on the success path. */
+int inject_jit_selftest(pid_t pid, int64_t *out_val);
+
 #endif /* SHVI_PS5_INJECT_H */

@@ -11,16 +11,22 @@ include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
 
 BUILD := build
 ELF   := $(BUILD)/shvi_loader.elf
+JIT   := $(BUILD)/shvi_jit_selftest.elf
 
 CFLAGS := -Wall -Wextra -g -O2
 
 SRCS := main.c proc.c proc_select.c inject.c
 
-all: $(ELF)
+all: $(ELF) $(JIT)
 
 $(ELF): $(SRCS) proc.h inject.h
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $(SRCS)
+
+# Same code, forced into the W^X self-test (the ELF loader passes no argv). Reports by notification.
+$(JIT): $(SRCS) proc.h inject.h
+	mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -DSHVI_FORCE_JIT_SELFTEST -o $@ $(SRCS)
 
 clean:
 	rm -rf $(BUILD)
