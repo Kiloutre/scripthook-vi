@@ -40,6 +40,8 @@ static void w64(uint8_t *b, size_t o, uint64_t v) { for (int i = 0; i < 8; i++) 
 #define DT_SYMENT 11
 #define DT_PLTREL 20
 #define DT_JMPREL 23
+#define DT_INIT_ARRAY 25
+#define DT_INIT_ARRAYSZ 27
 #define R_X86_64_64 1
 #define R_X86_64_GLOB_DAT 6
 #define R_X86_64_JUMP_SLOT 7
@@ -52,6 +54,7 @@ static void w64(uint8_t *b, size_t o, uint64_t v) { for (int i = 0; i < 8; i++) 
 #define O_STR 0x348
 #define O_RELA 0x380
 #define O_JMPREL 0x3B0
+#define O_INIT 0x3D0
 #define RW_OFF 0x400
 #define RW_VADDR 0x2000
 #define FIXTURE_LEN 0x410
@@ -99,7 +102,7 @@ static size_t build_elf(uint8_t *b, uint16_t e_type, uint64_t rel_off, uint8_t i
     /* PT_DYNAMIC: vaddr == O_DYN (inside the R-X segment, identity mapped) */
     w32(b, p + 0, PT_DYNAMIC); w32(b, p + 4, PF_R | PF_W);
     w64(b, p + 8, O_DYN); w64(b, p + 16, O_DYN); w64(b, p + 24, O_DYN);
-    w64(b, p + 32, 0xA0); w64(b, p + 40, 0xA0); w64(b, p + 48, 8);
+    w64(b, p + 32, 0xE0); w64(b, p + 40, 0xE0); w64(b, p + 48, 8);
 
     /* dynsym: Elf64_Sym = st_name(4) st_info(1) st_other(1) st_shndx(2) st_value(8) st_size(8) = 24 */
     /* sym0: null */
@@ -134,6 +137,10 @@ static size_t build_elf(uint8_t *b, uint16_t e_type, uint64_t rel_off, uint8_t i
     w64(b, O_JMPREL + 8, ((uint64_t)2 << 32) | R_X86_64_JUMP_SLOT);
     w64(b, O_JMPREL + 16, 0);
 
+    /* INIT_ARRAY: two constructor pointers (values are placeholders; a real image relocates them). */
+    w64(b, O_INIT + 0, 0x100);
+    w64(b, O_INIT + 8, 0x120);
+
     /* _DYNAMIC: tag(8) val(8) */
     size_t d = O_DYN;
     #define DYN(tag, val) do { w64(b, d, (uint64_t)(tag)); w64(b, d + 8, (uint64_t)(val)); d += 16; } while (0)
@@ -147,6 +154,8 @@ static size_t build_elf(uint8_t *b, uint16_t e_type, uint64_t rel_off, uint8_t i
     DYN(DT_JMPREL, O_JMPREL);
     DYN(DT_PLTRELSZ, 24);
     DYN(DT_PLTREL, DT_RELA);
+    DYN(DT_INIT_ARRAY, O_INIT);
+    DYN(DT_INIT_ARRAYSZ, 16);
     DYN(DT_NULL, 0);
     #undef DYN
 
@@ -235,6 +244,20 @@ static void test_imports_list(void) {
     CHECK(names[0] != NULL && strcmp(names[0], "malloc") == 0);
 }
 
+/* The mod image is C++: its DT_INIT_ARRAY lists static constructors the mapper must run before
+ * shvi_ps5_runtime_start, or globals are unconstructed. elfmap exposes the array's vaddr and count. */
+static void test_init_array(void) {
+    uint8_t b[FIXTURE_LEN];
+    size_t n = build_elf(b, ET_DYN, RW_VADDR, 0x12);
+    shvi_elf_image img;
+    CHECK(shvi_elf_parse(b, n, &img) == 0);
+    uint64_t vaddr = 0;
+    int count = -1;
+    CHECK(shvi_elf_init_array(&img, &vaddr, &count) == 0);
+    CHECK(vaddr == O_INIT);
+    CHECK(count == 2);
+}
+
 static void test_reject_out_of_span(void) {
     uint8_t b[FIXTURE_LEN];
     size_t n = build_elf(b, ET_DYN, 0x9000 /* past span 0x3000 */, 0x12);
@@ -258,6 +281,7 @@ int main(void) {
     test_reloc_weak();
     test_find_export();
     test_imports_list();
+    test_init_array();
     test_reject_out_of_span();
     test_reject_not_pie();
     if (g_fail) {

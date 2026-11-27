@@ -53,6 +53,8 @@ typedef struct {
     uint64_t symtab_off;             /* DT_SYMTAB (file offset) */
     uint64_t strtab_off, strtab_sz;  /* DT_STRTAB / DT_STRSZ */
     uint64_t syment;                 /* DT_SYMENT */
+    uint64_t init_vaddr;             /* DT_INIT_ARRAY (image-relative vaddr; 0 if none) */
+    int init_cnt;                    /* DT_INIT_ARRAYSZ / 8 */
     size_t len;                      /* the backing buffer length, for bounds checks */
 } shvi_elf_image;
 
@@ -85,6 +87,12 @@ int shvi_elf_reloc_at(const shvi_elf_image *img, const uint8_t *elf, int i, shvi
 
 /* The image-relative vaddr (st_value) of the defined export `name`, or 0 if absent/undefined. */
 uint64_t shvi_elf_find_export(const shvi_elf_image *img, const uint8_t *elf, const char *name);
+
+/* The image's DT_INIT_ARRAY (C++ static constructors): sets *vaddr (image-relative) and *count (0 if
+ * none). The mapper runs these, in order, after relocations and before the runtime entry point; each
+ * entry is an 8-byte function pointer that the RELATIVE relocations patch to an absolute address at the
+ * chosen base. Returns 0 (count 0 means nothing to run). */
+int shvi_elf_init_array(const shvi_elf_image *img, uint64_t *vaddr, int *count);
 
 /* Fill `names` with each distinct undefined-symbol name referenced by a symbolic reloc; returns the
  * count (which may exceed `max`; only `max` entries are written). */

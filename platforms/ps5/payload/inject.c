@@ -90,17 +90,10 @@ target_write(pid_t pid, const void *buf, intptr_t addr, size_t len) {
 
 #define SHVI_SCRATCH_OFF 0x2000   /* stage strings this far below the saved rsp */
 
-typedef struct {
-    pid_t          pid;
-    struct reg     saved;      /* GPRs to restore when done */
-    intptr_t       bp_addr;    /* breakpoint / return trampoline */
-    uint8_t        bp_orig;    /* original byte at bp_addr */
-    intptr_t       scratch;    /* writable staging area in the target stack */
-    int            attached;
-    int            bp_set;
-} remote_ctx;
+/* remote_ctx and the engine's prototypes now live in inject.h, so imgmap.c can drive the same
+ * attach / remote-call / detach pipeline instead of re-implementing ptrace. */
 
-static int
+int
 remote_begin(remote_ctx *c, pid_t pid) {
     memset(c, 0, sizeof(*c));
     c->pid = pid;
@@ -143,7 +136,7 @@ remote_begin(remote_ctx *c, pid_t pid) {
 }
 
 /* Restore everything and detach. Safe to call after a partial begin. */
-static void
+void
 remote_end(remote_ctx *c) {
     if (c->bp_set) {
         target_write(c->pid, &c->bp_orig, c->bp_addr, 1);
@@ -156,7 +149,7 @@ remote_end(remote_ctx *c) {
 
 /* Call target function `fn` with up to 6 integer args; returns rax, or sets
  * *ok=0 on failure. */
-static int64_t
+int64_t
 remote_call(remote_ctx *c, intptr_t fn,
             uint64_t a0, uint64_t a1, uint64_t a2,
             uint64_t a3, uint64_t a4, uint64_t a5, int *ok) {
@@ -222,6 +215,35 @@ resolve(pid_t pid, const char *sym) {
         }
     }
     return 0;
+}
+
+/* ---- remote mmap/munmap convenience (resolve in libkernel, remote-call) --- */
+
+int64_t
+remote_mmap(remote_ctx *c, size_t len, int prot, int *ok) {
+    *ok = 0;
+    intptr_t fn = resolve(c->pid, "mmap");
+    if (!fn) {
+        return -1;
+    }
+    int rok = 0;
+    int64_t addr = remote_call(c, fn, 0, len, (uint64_t)prot,
+                               MAP_ANONYMOUS | MAP_PRIVATE, (uint64_t)-1, 0, &rok);
+    if (!rok || addr == -1 || addr == 0) {
+        return -1;
+    }
+    *ok = 1;
+    return addr;
+}
+
+void
+remote_munmap(remote_ctx *c, int64_t addr, size_t len) {
+    intptr_t fn = resolve(c->pid, "munmap");
+    if (!fn) {
+        return;
+    }
+    int rok = 0;
+    remote_call(c, fn, (uint64_t)addr, len, 0, 0, 0, 0, &rok);
 }
 
 /* ---- the milestone: write a line from inside the target ------------------ */

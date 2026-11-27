@@ -2,6 +2,27 @@
 
 ## Done
 
+- **Image analyzer + import preflight + remote mapper** (2026-11-27): the loader can now parse a mod
+  ELF and map it into the game.
+  - `elfmap.c/.h` (pure, host-tested): parses an ET_DYN x86-64 image into load segments, relocations
+    (incl. per-reloc weak flag), exports, undefined imports and the `DT_INIT_ARRAY` constructor list.
+  - `dynsym.c/.h`: `shvi_dlsym_game` resolves a symbol across the game's loaded modules.
+  - **Import preflight, on hardware**: `shvi_preflight.elf` (read-only) parsed `trainer.elf` and
+    resolved every import against GTA VI — **110 imports, 0 blocking unresolved, 1 weak-optional**
+    (`shvi_plugin_unload`, correctly classified). This answers the open question: the full
+    C++/libc/pthread runtime resolves **dynamically** against the game's modules, so no static-linking
+    of the mod image is needed. Game alive before and after.
+  - `imgmap.c/.h` + `inject.c` refactor (remote-call engine exposed): `shvi_map_image` remote-`mmap`s
+    the span, `kernel_proc_copyin`s the segments, applies relocations at the base, and flips each
+    segment to its final protection with `kernel_mprotect`.
+  - **Map-image, on hardware**: `shvi_mapstart.elf` mapped the whole trainer image into GTA VI at
+    `0x20015c000` with **no crash and no unresolved symbols — game alive**. The mapper (the hard part)
+    is proven. Entry point was NOT yet called: `shvi_ps5_runtime_start` was absent from the mod's
+    `.dynsym`, so the export lookup returned 0. Fixed in source (not yet re-verified on console):
+    `ShviMod.cmake` now links mod images with `-Wl,--export-dynamic`, and `shvi_elf_find_export` bounds
+    its scan by `DT_STRSZ` (the GNU layout puts `.gnu.hash` between `.dynsym` and `.dynstr`). Next
+    session: rebuild `trainer.elf`, re-send, confirm the `[shvi] ... ABI ...` banner.
+
 - **Task 1** - ps5-payload-sdk v0.50 installed in WSL; hello_world builds; SDK
   header API recorded in `SDK_NOTES.md`.
 - **Task 2** - project scaffold; `tools/self2elf.py` converts the eboot fake

@@ -13,13 +13,14 @@ BUILD := build
 ELF   := $(BUILD)/shvi_loader.elf
 JIT   := $(BUILD)/shvi_jit_selftest.elf
 PRE   := $(BUILD)/shvi_preflight.elf
+MAP   := $(BUILD)/shvi_mapstart.elf
 
 CFLAGS := -Wall -Wextra -g -O2
 
-SRCS := main.c proc.c proc_select.c inject.c elfmap.c dynsym.c
-HDRS := proc.h inject.h elfmap.h dynsym.h
+SRCS := main.c proc.c proc_select.c inject.c elfmap.c dynsym.c imgmap.c
+HDRS := proc.h inject.h elfmap.h dynsym.h imgmap.h
 
-all: $(ELF) $(JIT) $(PRE)
+all: $(ELF) $(JIT) $(PRE) $(MAP)
 
 $(ELF): $(SRCS) $(HDRS)
 	mkdir -p $(BUILD)
@@ -34,6 +35,11 @@ $(JIT): $(SRCS) $(HDRS)
 $(PRE): $(SRCS) $(HDRS)
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -DSHVI_FORCE_PREFLIGHT -o $@ $(SRCS)
+
+# Same code, forced into map-image: map the mod + run shvi_ps5_runtime_start in-game (no hooks).
+$(MAP): $(SRCS) $(HDRS)
+	mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -DSHVI_FORCE_MAP_IMAGE -o $@ $(SRCS)
 
 clean:
 	rm -rf $(BUILD)

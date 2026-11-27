@@ -19,6 +19,45 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include <machine/reg.h>
+
+/* ---- the borrowed-thread remote-call engine (reused by imgmap) ----------- *
+ *
+ * Attach to a game thread, overwrite one byte at the ELF entry with int3 as a return trampoline, and
+ * drive arbitrary already-executable calls on it by setting rip/args and continuing until the call
+ * returns into the trampoline. Strings and structs are staged in the target's own stack scratch
+ * (`scratch`, well below the saved rsp, which is writable). Every remote_begin pairs with remote_end,
+ * which restores the saved registers and the trampoline byte and detaches — never leaving the target
+ * stopped on the success path. */
+typedef struct {
+    pid_t      pid;
+    struct reg saved;      /* GPRs to restore when done */
+    intptr_t   bp_addr;    /* breakpoint / return trampoline (ELF entry) */
+    uint8_t    bp_orig;    /* original byte at bp_addr */
+    intptr_t   scratch;    /* writable staging area in the target stack */
+    int        attached;
+    int        bp_set;
+} remote_ctx;
+
+/* Attach + set the trampoline. Returns 0, or negative; on failure call remote_end to clean up. */
+int remote_begin(remote_ctx *c, pid_t pid);
+
+/* Restore registers + trampoline byte and detach. Safe after a partial/failed begin. */
+void remote_end(remote_ctx *c);
+
+/* Call `fn` with up to 6 integer args on the borrowed thread; returns rax, sets *ok (0 on failure). */
+int64_t remote_call(remote_ctx *c, intptr_t fn,
+                    uint64_t a0, uint64_t a1, uint64_t a2,
+                    uint64_t a3, uint64_t a4, uint64_t a5, int *ok);
+
+/* Convenience: remote mmap(NULL, len, prot, MAP_ANONYMOUS|MAP_PRIVATE, -1, 0) in the target. Returns
+ * the mapping address, or sets *ok=0 (and returns -1) on failure. `prot` should be RW; executable
+ * pages are produced afterwards with kernel_mprotect (W^X). */
+int64_t remote_mmap(remote_ctx *c, size_t len, int prot, int *ok);
+
+/* Convenience: remote munmap(addr, len) in the target (used to roll back a failed mapping). */
+void remote_munmap(remote_ctx *c, int64_t addr, size_t len);
+
 /* Attach to `pid`, append `line` to `path` (creating it) from inside the
  * target by remote-calling its libkernel open/write/close, then detach.
  * On success, *out_fd receives the fd the target's open() returned (for the

@@ -103,6 +103,11 @@ function(shvi_add_mod name)
     add_executable(${name} ${M_SOURCES} ${SHVI_ENGINE_SOURCES} ${SHVI_PS5_RUNTIME_SOURCES})
     set_target_properties(${name} PROPERTIES SUFFIX ".elf")
     target_include_directories(${name} PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime)
+    # Export the runtime entry points (shvi_ps5_runtime_start/frame/pad/draw, and the hook thunks) into
+    # .dynsym so the loader can resolve them by name with shvi_elf_find_export. Without this the linker
+    # keeps them out of the executable's dynamic symbol table and the mapper cannot find the entry point
+    # (proven on hardware: the image mapped but "no shvi_ps5_runtime_start export").
+    target_link_options(${name} PRIVATE -Wl,--export-dynamic)
     set(_dest ps5/shvi/mods)
   else()
     if(SHVI_PLATFORM STREQUAL "win64")
@@ -162,7 +167,7 @@ function(shvi_add_ps5_loader)
   endif()
   set(P ${SHVI_ROOT}/platforms/ps5/payload)
   add_executable(shvi_loader ${P}/main.c ${P}/proc.c ${P}/proc_select.c ${P}/inject.c ${P}/detour.c
-                 ${P}/elfmap.c ${P}/dynsym.c)
+                 ${P}/elfmap.c ${P}/dynsym.c ${P}/imgmap.c)
   set_target_properties(shvi_loader PROPERTIES SUFFIX ".elf" C_STANDARD 11)
   target_compile_options(shvi_loader PRIVATE -Wall -Wextra -O2)
   install(TARGETS shvi_loader RUNTIME DESTINATION ps5)

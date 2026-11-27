@@ -28,6 +28,8 @@ enum {
     DT_STRSZ = 10,
     DT_SYMENT = 11,
     DT_JMPREL = 23,
+    DT_INIT_ARRAY = 25,
+    DT_INIT_ARRAYSZ = 27,
     SHN_UNDEF = 0,
     STB_WEAK = 2,
     ELF_PAGE = 0x1000
@@ -124,7 +126,7 @@ int shvi_elf_parse(const uint8_t *elf, size_t len, shvi_elf_image *out) {
 
     /* Walk the dynamic array (tag,val pairs until DT_NULL). The table pointers are vaddrs; convert
      * them to file offsets now and store those. */
-    uint64_t relasz = 0, relaent = 24, pltrelsz = 0;
+    uint64_t relasz = 0, relaent = 24, pltrelsz = 0, init_arraysz = 0;
     for (uint64_t o = 0; o + 16 <= dyn_sz; o += 16) {
         uint64_t tag = rd64(elf + dyn_off + o);
         uint64_t val = rd64(elf + dyn_off + o + 8);
@@ -141,9 +143,12 @@ int shvi_elf_parse(const uint8_t *elf, size_t len, shvi_elf_image *out) {
             case DT_RELAENT: relaent = val; break;
             case DT_JMPREL:  out->jmprel_off = vaddr_to_off(out, val); break;
             case DT_PLTRELSZ: pltrelsz = val; break;
+            case DT_INIT_ARRAY: out->init_vaddr = val; break;       /* kept as an image-relative vaddr */
+            case DT_INIT_ARRAYSZ: init_arraysz = val; break;
             default: break;
         }
     }
+    out->init_cnt = (int)(init_arraysz / 8);
     if (out->syment == 0) {
         out->syment = 24;
     }
@@ -167,6 +172,16 @@ int shvi_elf_parse(const uint8_t *elf, size_t len, shvi_elf_image *out) {
 
 int shvi_elf_reloc_count(const shvi_elf_image *img) {
     return (int)(img->rela_cnt + img->jmprel_cnt);
+}
+
+int shvi_elf_init_array(const shvi_elf_image *img, uint64_t *vaddr, int *count) {
+    if (vaddr) {
+        *vaddr = img->init_vaddr;
+    }
+    if (count) {
+        *count = img->init_cnt;
+    }
+    return 0;
 }
 
 /* Read the symbol name for symbol index `sym` from dynsym/dynstr. Returns NULL on any bounds failure.
@@ -243,6 +258,10 @@ uint64_t shvi_elf_find_export(const shvi_elf_image *img, const uint8_t *elf, con
     if (img->symtab_off >= img->strtab_off || img->syment == 0) {
         return 0;
     }
+    /* The GNU dynamic layout puts .gnu.hash between .dynsym and .dynstr, so (strtab_off - symtab_off)
+     * over-estimates the symbol count: it would walk the hash bytes as phantom symbols. That is only an
+     * upper bound; each candidate is validated by requiring st_name to point inside the string table
+     * (DT_STRSZ), which the hash bytes do not. */
     uint64_t nsym = (img->strtab_off - img->symtab_off) / img->syment;
     for (uint64_t s = 0; s < nsym; s++) {
         uint64_t soff = img->symtab_off + s * img->syment;
@@ -252,8 +271,11 @@ uint64_t shvi_elf_find_export(const shvi_elf_image *img, const uint8_t *elf, con
         uint32_t st_name = rd32(elf + soff);
         uint16_t st_shndx = rd16(elf + soff + 6);
         uint64_t st_value = rd64(elf + soff + 8);
-        if (st_shndx == SHN_UNDEF || st_value == 0) {
+        if (st_shndx == SHN_UNDEF || st_value == 0 || st_name == 0) {
             continue;
+        }
+        if (img->strtab_sz && st_name >= img->strtab_sz) {
+            continue; /* name out of the string table: not a real symbol (hash bytes) */
         }
         uint64_t noff = img->strtab_off + st_name;
         if (noff >= img->len) {

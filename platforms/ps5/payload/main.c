@@ -20,11 +20,13 @@
 #include <sys/stat.h>
 
 #include <ps5/klog.h>
+#include <ps5/kernel.h>
 
 #include "proc.h"
 #include "inject.h"
 #include "elfmap.h"
 #include "dynsym.h"
+#include "imgmap.h"
 
 #define LOG_DIR  "/data/shvi"
 #define LOG_PATH LOG_DIR "/hello.log"
@@ -219,6 +221,74 @@ run_preflight(pid_t pid) {
     return unresolved ? 5 : 0;
 }
 
+/* Map the first mod image into the game, run its C++ static constructors (DT_INIT_ARRAY), then call
+ * shvi_ps5_runtime_start from inside the game. No hooks: the image sits resident and we detach. The
+ * runtime's own klog banner is the proof its code ran inside GTA VI. */
+static int
+run_map_image(pid_t pid) {
+    char modpath[256];
+    if (!first_mod_path(modpath, sizeof(modpath))) {
+        notify("shvi: map-image: no mod image in %s", MODS_DIR);
+        return 2;
+    }
+    size_t len = 0;
+    uint8_t *elf = read_file(modpath, &len);
+    if (!elf) {
+        notify("shvi: map-image: cannot read %s", modpath);
+        return 3;
+    }
+    shvi_elf_image img;
+    if (shvi_elf_parse(elf, len, &img) != 0) {
+        notify("shvi: map-image: %s is not a mappable image", modpath);
+        free(elf);
+        return 4;
+    }
+
+    shvi_mapped_image m;
+    int rc = shvi_map_image(pid, elf, len, &m);
+    if (rc != 0) {
+        notify("shvi: map-image failed (rc %d, %d unresolved)", rc, m.nunresolved);
+        free(elf);
+        return 5;
+    }
+
+    uintptr_t start = shvi_image_export(&m, &img, elf, "shvi_ps5_runtime_start");
+    if (!start) {
+        notify("shvi: mapped at %#lx but no shvi_ps5_runtime_start export", (unsigned long)m.base);
+        free(elf);
+        return 6;
+    }
+
+    /* Run constructors + the runtime entry on one borrowed thread. */
+    remote_ctx c;
+    if (remote_begin(&c, pid)) {
+        remote_end(&c);
+        notify("shvi: map-image: attach for start failed");
+        free(elf);
+        return 7;
+    }
+    int irc = shvi_image_run_init(&c, &m, &img);
+    int64_t rc_start = -1;
+    if (irc == 0) {
+        /* A zeroed shvi_ps5_runtime_config (NULL paths keep defaults; to_stdout=0). */
+        uint8_t cfg[32];
+        memset(cfg, 0, sizeof(cfg));
+        if (!kernel_proc_copyin(pid, cfg, (intptr_t)c.scratch, sizeof(cfg))) {
+            int ok = 0;
+            rc_start = remote_call(&c, (intptr_t)start, (uint64_t)c.scratch, 0, 0, 0, 0, 0, &ok);
+            if (!ok) {
+                rc_start = -999;
+            }
+        }
+    }
+    remote_end(&c);
+    free(elf);
+
+    notify("shvi: image mapped at %#lx, init %d, runtime_start -> %lld (game alive?)",
+           (unsigned long)m.base, irc, (long long)rc_start);
+    return 0;
+}
+
 int
 main(int argc, char *argv[]) {
     /* argv[1] may be a mode flag (--jit-selftest), else the process-name override. */
@@ -239,6 +309,9 @@ main(int argc, char *argv[]) {
 #ifdef SHVI_FORCE_PREFLIGHT
     mode = "--preflight";
 #endif
+#ifdef SHVI_FORCE_MAP_IMAGE
+    mode = "--map-image";
+#endif
 
     pid_t pid = find_game(name);
     if (pid < 0) {
@@ -249,6 +322,11 @@ main(int argc, char *argv[]) {
     if (mode && !strcmp(mode, "--preflight")) {
         /* Read-only: prove the mod image's imports resolve against the game before any mapping. */
         return run_preflight(pid);
+    }
+
+    if (mode && !strcmp(mode, "--map-image")) {
+        /* Map the mod image and run shvi_ps5_runtime_start inside the game (no hooks). */
+        return run_map_image(pid);
     }
 
     if (mode && !strcmp(mode, "--jit-selftest")) {
