@@ -27,6 +27,13 @@ target_include_directories(shvi_engine_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/
 target_link_libraries(shvi_engine_tests PRIVATE shvi_engine)
 add_test(NAME engine_unit COMMAND shvi_engine_tests)
 
+# The PS5 menu renderer (UI_* capture, draw list, CPU rasterizer): platforms/ps5/runtime/draw.h.
+add_executable(shvi_ps5_draw_tests tests/ps5/draw_tests.cpp ${SHVI_ROOT}/platforms/ps5/runtime/draw.cpp)
+_shvi_target_defaults(shvi_ps5_draw_tests)
+target_include_directories(shvi_ps5_draw_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime)
+target_link_libraries(shvi_ps5_draw_tests PRIVATE shvi_engine)
+add_test(NAME ps5_draw COMMAND shvi_ps5_draw_tests)
+
 foreach(t hello trainer)
   if(t STREQUAL "hello")
     set(src samples/hello_engine/hello_engine.c)
@@ -41,8 +48,13 @@ endforeach()
 add_test(NAME ps5_dryrun_hello COMMAND ps5_dryrun_hello 2)
 add_test(NAME ps5_dryrun_trainer COMMAND ps5_dryrun_trainer 3 menu)
 set_tests_properties(ps5_dryrun_hello PROPERTIES PASS_REGULAR_EXPRESSION "mod: shvi_plugin_load -> 0.*dry run done")
-set_tests_properties(ps5_dryrun_trainer PROPERTIES PASS_REGULAR_EXPRESSION "trainer: key open -> menu open.*dry run done, 180 frames, 1 script")
+set_tests_properties(ps5_dryrun_trainer PROPERTIES PASS_REGULAR_EXPRESSION "trainer: key open -> menu open.*menu frame: [1-9][0-9]* item.*dry run done, 180 frames, 1 script")
 
 # Host-side tests of the PS5 payload's pure logic (process selection).
 add_executable(ps5_test_proc platforms/ps5/tests/test_proc.c platforms/ps5/payload/proc_select.c)
 add_test(NAME ps5_proc_select COMMAND ps5_test_proc)
+
+# The pure ELF image analyzer the loader maps mod images with (platforms/ps5/payload/elfmap.h).
+add_executable(shvi_ps5_elfmap_tests tests/ps5/elfmap_tests.c ${SHVI_ROOT}/platforms/ps5/payload/elfmap.c)
+target_include_directories(shvi_ps5_elfmap_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/payload)
+add_test(NAME ps5_elfmap COMMAND shvi_ps5_elfmap_tests)

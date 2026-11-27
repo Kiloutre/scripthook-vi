@@ -21,6 +21,23 @@ target_include_directories(shvi_engine_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/
 target_link_libraries(shvi_engine_tests PRIVATE shvi_engine)
 add_test(NAME engine_unit COMMAND shvi_engine_tests)
 
+# The PS5 menu renderer (UI_* capture, draw list, CPU rasterizer): platforms/ps5/runtime/draw.h.
+add_executable(shvi_ps5_draw_tests tests/ps5/draw_tests.cpp ${SHVI_ROOT}/platforms/ps5/runtime/draw.cpp)
+_shvi_target_defaults(shvi_ps5_draw_tests)
+target_include_directories(shvi_ps5_draw_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime)
+target_link_libraries(shvi_ps5_draw_tests PRIVATE shvi_engine)
+add_test(NAME ps5_draw COMMAND shvi_ps5_draw_tests)
+
+# The x86-64 detour engine the PS5 hooks share (platforms/ps5/payload/detour.h): pure C, no console.
+add_executable(shvi_ps5_detour_tests tests/ps5/detour_tests.c ${SHVI_ROOT}/platforms/ps5/payload/detour.c)
+target_include_directories(shvi_ps5_detour_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/payload)
+add_test(NAME ps5_detour COMMAND shvi_ps5_detour_tests)
+
+# The pure ELF image analyzer the loader maps mod images with (platforms/ps5/payload/elfmap.h).
+add_executable(shvi_ps5_elfmap_tests tests/ps5/elfmap_tests.c ${SHVI_ROOT}/platforms/ps5/payload/elfmap.c)
+target_include_directories(shvi_ps5_elfmap_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/payload)
+add_test(NAME ps5_elfmap COMMAND shvi_ps5_elfmap_tests)
+
 # The PS5 runtime + a mod as one image, built for the desktop: the same "dry run" a console runs.
 function(shvi_ps5_dryrun_test name mod_source)
   add_executable(${name} ${mod_source} ${SHVI_ENGINE_SOURCES} ${SHVI_PS5_RUNTIME_SOURCES})
@@ -31,4 +48,4 @@ endfunction()
 shvi_ps5_dryrun_test(ps5_dryrun_hello samples/hello_engine/hello_engine.c 2)
 shvi_ps5_dryrun_test(ps5_dryrun_trainer samples/trainer/trainer_main.cpp 3 menu)
 set_tests_properties(ps5_dryrun_hello PROPERTIES PASS_REGULAR_EXPRESSION "mod: shvi_plugin_load -> 0.*dry run done")
-set_tests_properties(ps5_dryrun_trainer PROPERTIES PASS_REGULAR_EXPRESSION "trainer: key open -> menu open.*dry run done, 180 frames, 1 script")
+set_tests_properties(ps5_dryrun_trainer PROPERTIES PASS_REGULAR_EXPRESSION "trainer: key open -> menu open.*menu frame: [1-9][0-9]* item.*dry run done, 180 frames, 1 script")
