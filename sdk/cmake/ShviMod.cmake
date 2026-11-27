@@ -40,10 +40,12 @@ option(SHVI_BUILD_SIM "Build shvi_sim and a <mod>_sim test for every mod (win64,
 
 set(SHVI_ENGINE_SOURCES
   ${SHVI_ROOT}/src/engine/host.cpp
-  ${SHVI_ROOT}/src/engine/scheduler.cpp)
+  ${SHVI_ROOT}/src/engine/scheduler.cpp
+  ${SHVI_ROOT}/src/engine/draw.cpp)
 set(SHVI_PS5_RUNTIME_SOURCES
   ${SHVI_ROOT}/platforms/ps5/runtime/runtime.cpp
   ${SHVI_ROOT}/platforms/ps5/runtime/runtime_main.cpp
+  ${SHVI_ROOT}/platforms/ps5/runtime/draw.cpp
   ${SHVI_ROOT}/platforms/ps5/runtime/pad_map.c)
 
 # Common compile settings for anything the SDK builds.
@@ -159,7 +161,8 @@ function(shvi_add_ps5_loader)
     return()
   endif()
   set(P ${SHVI_ROOT}/platforms/ps5/payload)
-  add_executable(shvi_loader ${P}/main.c ${P}/proc.c ${P}/proc_select.c ${P}/inject.c)
+  add_executable(shvi_loader ${P}/main.c ${P}/proc.c ${P}/proc_select.c ${P}/inject.c ${P}/detour.c
+                 ${P}/elfmap.c ${P}/dynsym.c)
   set_target_properties(shvi_loader PROPERTIES SUFFIX ".elf" C_STANDARD 11)
   target_compile_options(shvi_loader PRIVATE -Wall -Wextra -O2)
   install(TARGETS shvi_loader RUNTIME DESTINATION ps5)

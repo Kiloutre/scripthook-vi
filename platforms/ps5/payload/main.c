@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -22,10 +23,13 @@
 
 #include "proc.h"
 #include "inject.h"
+#include "elfmap.h"
+#include "dynsym.h"
 
 #define LOG_DIR  "/data/shvi"
 #define LOG_PATH LOG_DIR "/hello.log"
 #define MODS_DIR LOG_DIR "/mods"
+#define PREFLIGHT_PATH LOG_DIR "/preflight.txt"
 
 /* Declared by the SDK samples (notify_debug/main.c), not in a public header. */
 typedef struct notify_request {
@@ -69,6 +73,118 @@ list_mods(char *out, size_t n) {
     return count;
 }
 
+/* Writes the path of the first <name>.elf in MODS_DIR into `out`; returns 1 if one was found. */
+static int
+first_mod_path(char *out, size_t n) {
+    DIR *d = opendir(MODS_DIR);
+    if (!d) {
+        return 0;
+    }
+    int found = 0;
+    for (struct dirent *e; (e = readdir(d)) != NULL;) {
+        size_t len = strlen(e->d_name);
+        if (len < 5 || strcmp(e->d_name + len - 4, ".elf") != 0) {
+            continue;
+        }
+        snprintf(out, n, "%s/%s", MODS_DIR, e->d_name);
+        found = 1;
+        break;
+    }
+    closedir(d);
+    return found;
+}
+
+/* Reads a whole file into a malloc'd buffer; returns the buffer (caller frees) and sets *len, or NULL. */
+static uint8_t *
+read_file(const char *path, size_t *len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return NULL;
+    }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0) {
+        fclose(f);
+        return NULL;
+    }
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    size_t rd = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (rd != (size_t)sz) {
+        free(buf);
+        return NULL;
+    }
+    *len = (size_t)sz;
+    return buf;
+}
+
+/* Read-only import preflight: parse the first mod image and prove every undefined import it references
+ * resolves against the game's loaded modules, WITHOUT mapping anything or running any code. The full
+ * list (with each import's resolved address or UNRESOLVED) is written to PREFLIGHT_PATH for the user to
+ * read over FTP; the loader has fs access there, unlike the game. Returns 0 if all imports resolve. */
+static int
+run_preflight(pid_t pid) {
+    char modpath[256];
+    if (!first_mod_path(modpath, sizeof(modpath))) {
+        notify("shvi: preflight: no mod image in %s", MODS_DIR);
+        return 2;
+    }
+
+    size_t len = 0;
+    uint8_t *elf = read_file(modpath, &len);
+    if (!elf) {
+        notify("shvi: preflight: cannot read %s", modpath);
+        return 3;
+    }
+
+    shvi_elf_image img;
+    int pr = shvi_elf_parse(elf, len, &img);
+    if (pr != 0) {
+        notify("shvi: preflight: %s is not a mappable mod image (parse %d)", modpath, pr);
+        free(elf);
+        return 4;
+    }
+
+    const char *names[256] = {0};
+    int nimp = shvi_elf_imports(&img, elf, names, 256);
+    int capped = nimp > 256 ? 256 : nimp;
+
+    FILE *rep = fopen(PREFLIGHT_PATH, "w");
+    if (rep) {
+        fprintf(rep, "preflight for %s\n%d distinct imports\n\n", modpath, nimp);
+    }
+
+    int unresolved = 0;
+    for (int i = 0; i < capped; i++) {
+        intptr_t a = shvi_dlsym_game(pid, names[i]);
+        if (!a) {
+            ++unresolved;
+            klog_printf("shvi: preflight UNRESOLVED %s\n", names[i]);
+        }
+        if (rep) {
+            if (a) {
+                fprintf(rep, "  OK         %p  %s\n", (void *)a, names[i]);
+            } else {
+                fprintf(rep, "  UNRESOLVED            %s\n", names[i]);
+            }
+        }
+    }
+    if (rep) {
+        fprintf(rep, "\n%d imports, %d unresolved\n", nimp, unresolved);
+        fclose(rep);
+    }
+    free(elf);
+
+    notify("shvi: preflight %d imports, %d unresolved (%s)", nimp, unresolved,
+           unresolved ? "STOP, see preflight.txt" : "clean");
+    return unresolved ? 5 : 0;
+}
+
 int
 main(int argc, char *argv[]) {
     /* argv[1] may be a mode flag (--jit-selftest), else the process-name override. */
@@ -86,11 +202,19 @@ main(int argc, char *argv[]) {
 #ifdef SHVI_FORCE_JIT_SELFTEST
     mode = "--jit-selftest";
 #endif
+#ifdef SHVI_FORCE_PREFLIGHT
+    mode = "--preflight";
+#endif
 
     pid_t pid = find_game(name);
     if (pid < 0) {
         notify("shvi: game process not found");
         return 1;
+    }
+
+    if (mode && !strcmp(mode, "--preflight")) {
+        /* Read-only: prove the mod image's imports resolve against the game before any mapping. */
+        return run_preflight(pid);
     }
 
     if (mode && !strcmp(mode, "--jit-selftest")) {
