@@ -60,8 +60,9 @@ static void w64(uint8_t *b, size_t o, uint64_t v) { for (int i = 0; i < 8; i++) 
  * (null, defined export "shvi_ps5_runtime_start", undefined import "malloc"), dynstr, a RELA table
  * (one R_X86_64_RELATIVE + one R_X86_64_GLOB_DAT against "malloc") and a JMPREL (one JUMP_SLOT against
  * "malloc"). `e_type` and `rel_off` (the RELATIVE reloc's r_offset) are parameters so a test can inject
- * ET_EXEC or an out-of-span offset. Returns the length (FIXTURE_LEN). */
-static size_t build_elf(uint8_t *b, uint16_t e_type, uint64_t rel_off) {
+ * ET_EXEC or an out-of-span offset. `imp_bind` is the st_info of the "malloc" import symbol
+ * (0x12 = GLOBAL|FUNC normally; 0x22 = WEAK|FUNC for the weak-symbol test). Returns FIXTURE_LEN. */
+static size_t build_elf(uint8_t *b, uint16_t e_type, uint64_t rel_off, uint8_t imp_bind) {
     memset(b, 0, FIXTURE_LEN);
 
     /* ELF header */
@@ -111,7 +112,7 @@ static size_t build_elf(uint8_t *b, uint16_t e_type, uint64_t rel_off) {
     /* sym2: "malloc" undefined (st_shndx=0, st_value=0) */
     size_t s2 = O_SYM + 48;
     w32(b, s2 + 0, 24);     /* st_name -> dynstr index 24 */
-    b[s2 + 4] = 0x12;
+    b[s2 + 4] = imp_bind;   /* st_info: GLOBAL|FUNC (0x12) or WEAK|FUNC (0x22) */
     w16(b, s2 + 6, 0);      /* st_shndx = SHN_UNDEF */
 
     /* dynstr: "\0shvi_ps5_runtime_start\0malloc\0" */
@@ -154,7 +155,7 @@ static size_t build_elf(uint8_t *b, uint16_t e_type, uint64_t rel_off) {
 
 static void test_parse_segments(void) {
     uint8_t b[FIXTURE_LEN];
-    size_t n = build_elf(b, ET_DYN, RW_VADDR);
+    size_t n = build_elf(b, ET_DYN, RW_VADDR, 0x12);
     shvi_elf_image img;
     CHECK(shvi_elf_parse(b, n, &img) == 0);
     CHECK(img.nseg == 2);
@@ -170,7 +171,7 @@ static void test_parse_segments(void) {
 
 static void test_reloc_relative(void) {
     uint8_t b[FIXTURE_LEN];
-    size_t n = build_elf(b, ET_DYN, RW_VADDR);
+    size_t n = build_elf(b, ET_DYN, RW_VADDR, 0x12);
     shvi_elf_image img;
     CHECK(shvi_elf_parse(b, n, &img) == 0);
     CHECK(shvi_elf_reloc_count(&img) == 3);
@@ -180,27 +181,42 @@ static void test_reloc_relative(void) {
     CHECK(r.name == NULL);
     CHECK(r.offset == RW_VADDR);
     CHECK(r.addend == 0x1234);
+    CHECK(r.weak == 0);
 }
 
 static void test_reloc_import(void) {
     uint8_t b[FIXTURE_LEN];
-    size_t n = build_elf(b, ET_DYN, RW_VADDR);
+    size_t n = build_elf(b, ET_DYN, RW_VADDR, 0x12);
     shvi_elf_image img;
     CHECK(shvi_elf_parse(b, n, &img) == 0);
     shvi_elf_reloc r;
-    /* entry 1: GLOB_DAT against malloc */
+    /* entry 1: GLOB_DAT against malloc (a normal GLOBAL import -> not weak) */
     CHECK(shvi_elf_reloc_at(&img, b, 1, &r) == 0);
     CHECK(r.type == R_X86_64_GLOB_DAT);
     CHECK(r.name != NULL && strcmp(r.name, "malloc") == 0);
+    CHECK(r.weak == 0);
     /* entry 2: JUMP_SLOT against malloc (from JMPREL) */
     CHECK(shvi_elf_reloc_at(&img, b, 2, &r) == 0);
     CHECK(r.type == R_X86_64_JUMP_SLOT);
     CHECK(r.name != NULL && strcmp(r.name, "malloc") == 0);
 }
 
+/* A WEAK undefined import (st_info bind == STB_WEAK) is allowed to resolve to 0, so the mapper must
+ * not refuse the image over it; reloc_at reports r.weak so callers can treat it as optional. */
+static void test_reloc_weak(void) {
+    uint8_t b[FIXTURE_LEN];
+    size_t n = build_elf(b, ET_DYN, RW_VADDR, 0x22 /* WEAK|FUNC */);
+    shvi_elf_image img;
+    CHECK(shvi_elf_parse(b, n, &img) == 0);
+    shvi_elf_reloc r;
+    CHECK(shvi_elf_reloc_at(&img, b, 1, &r) == 0);
+    CHECK(r.name != NULL && strcmp(r.name, "malloc") == 0);
+    CHECK(r.weak == 1);
+}
+
 static void test_find_export(void) {
     uint8_t b[FIXTURE_LEN];
-    size_t n = build_elf(b, ET_DYN, RW_VADDR);
+    size_t n = build_elf(b, ET_DYN, RW_VADDR, 0x12);
     shvi_elf_image img;
     CHECK(shvi_elf_parse(b, n, &img) == 0);
     CHECK(shvi_elf_find_export(&img, b, "shvi_ps5_runtime_start") == 0x100);
@@ -210,7 +226,7 @@ static void test_find_export(void) {
 
 static void test_imports_list(void) {
     uint8_t b[FIXTURE_LEN];
-    size_t n = build_elf(b, ET_DYN, RW_VADDR);
+    size_t n = build_elf(b, ET_DYN, RW_VADDR, 0x12);
     shvi_elf_image img;
     CHECK(shvi_elf_parse(b, n, &img) == 0);
     const char *names[8] = {0};
@@ -221,7 +237,7 @@ static void test_imports_list(void) {
 
 static void test_reject_out_of_span(void) {
     uint8_t b[FIXTURE_LEN];
-    size_t n = build_elf(b, ET_DYN, 0x9000 /* past span 0x3000 */);
+    size_t n = build_elf(b, ET_DYN, 0x9000 /* past span 0x3000 */, 0x12);
     shvi_elf_image img;
     CHECK(shvi_elf_parse(b, n, &img) == 0);
     shvi_elf_reloc r;
@@ -230,7 +246,7 @@ static void test_reject_out_of_span(void) {
 
 static void test_reject_not_pie(void) {
     uint8_t b[FIXTURE_LEN];
-    size_t n = build_elf(b, ET_EXEC, RW_VADDR);
+    size_t n = build_elf(b, ET_EXEC, RW_VADDR, 0x12);
     shvi_elf_image img;
     CHECK(shvi_elf_parse(b, n, &img) == -2);
 }
@@ -239,6 +255,7 @@ int main(void) {
     test_parse_segments();
     test_reloc_relative();
     test_reloc_import();
+    test_reloc_weak();
     test_find_export();
     test_imports_list();
     test_reject_out_of_span();

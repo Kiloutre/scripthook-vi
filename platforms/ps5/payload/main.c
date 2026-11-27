@@ -150,38 +150,72 @@ run_preflight(pid_t pid) {
         return 4;
     }
 
-    const char *names[256] = {0};
-    int nimp = shvi_elf_imports(&img, elf, names, 256);
-    int capped = nimp > 256 ? 256 : nimp;
+    /* Walk the relocations and collect each DISTINCT undefined import with its weak-ness. A WEAK
+     * undefined symbol (e.g. the optional shvi_plugin_unload callback) is allowed to resolve to 0, so
+     * it is reported but never counted as a blocking failure: only a non-weak unresolved import blocks
+     * mapping. */
+    enum { MAXIMP = 256 };
+    static const char *names[MAXIMP];
+    static int weak[MAXIMP];
+    int nimp = 0;
+    int total = shvi_elf_reloc_count(&img);
+    for (int i = 0; i < total; i++) {
+        shvi_elf_reloc r;
+        if (shvi_elf_reloc_at(&img, elf, i, &r) != 0 || !r.name) {
+            continue;
+        }
+        int seen = 0;
+        for (int k = 0; k < nimp; k++) {
+            if (strcmp(names[k], r.name) == 0) {
+                seen = 1;
+                break;
+            }
+        }
+        if (seen || nimp >= MAXIMP) {
+            continue;
+        }
+        names[nimp] = r.name;
+        weak[nimp] = r.weak;
+        ++nimp;
+    }
 
     FILE *rep = fopen(PREFLIGHT_PATH, "w");
     if (rep) {
         fprintf(rep, "preflight for %s\n%d distinct imports\n\n", modpath, nimp);
     }
 
-    int unresolved = 0;
-    for (int i = 0; i < capped; i++) {
+    int unresolved = 0;   /* blocking (non-weak) only */
+    int weak_missing = 0; /* weak + unresolved: optional, resolves to 0 */
+    for (int i = 0; i < nimp; i++) {
         intptr_t a = shvi_dlsym_game(pid, names[i]);
-        if (!a) {
+        const char *tag;
+        if (a) {
+            tag = "OK  ";
+        } else if (weak[i]) {
+            tag = "WEAK";
+            ++weak_missing;
+        } else {
+            tag = "UNRESOLVED";
             ++unresolved;
             klog_printf("shvi: preflight UNRESOLVED %s\n", names[i]);
         }
         if (rep) {
             if (a) {
-                fprintf(rep, "  OK         %p  %s\n", (void *)a, names[i]);
+                fprintf(rep, "  OK          %p  %s\n", (void *)a, names[i]);
             } else {
-                fprintf(rep, "  UNRESOLVED            %s\n", names[i]);
+                fprintf(rep, "  %-10s            %s\n", tag, names[i]);
             }
         }
     }
     if (rep) {
-        fprintf(rep, "\n%d imports, %d unresolved\n", nimp, unresolved);
+        fprintf(rep, "\n%d imports, %d blocking unresolved, %d weak-optional (->0)\n",
+                nimp, unresolved, weak_missing);
         fclose(rep);
     }
     free(elf);
 
-    notify("shvi: preflight %d imports, %d unresolved (%s)", nimp, unresolved,
-           unresolved ? "STOP, see preflight.txt" : "clean");
+    notify("shvi: preflight %d imports, %d unresolved, %d weak-optional (%s)", nimp, unresolved,
+           weak_missing, unresolved ? "STOP, see preflight.txt" : "clean");
     return unresolved ? 5 : 0;
 }
 

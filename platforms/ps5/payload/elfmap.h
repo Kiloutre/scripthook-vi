@@ -63,6 +63,7 @@ typedef struct {
     uint32_t type;
     int64_t addend;
     const char *name;
+    int weak;           /* 1 if `name`'s symbol has WEAK binding: unresolved is allowed (resolves to 0) */
 } shvi_elf_reloc;
 
 /* Parse `elf` (`len` bytes) into `out`. Returns 0, or negative:

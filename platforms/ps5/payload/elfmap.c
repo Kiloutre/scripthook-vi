@@ -29,6 +29,7 @@ enum {
     DT_SYMENT = 11,
     DT_JMPREL = 23,
     SHN_UNDEF = 0,
+    STB_WEAK = 2,
     ELF_PAGE = 0x1000
 };
 
@@ -211,15 +212,22 @@ int shvi_elf_reloc_at(const shvi_elf_image *img, const uint8_t *elf, int i, shvi
     out->type = type;
     out->addend = r_addend;
     out->name = NULL;
+    out->weak = 0;
 
     switch (type) {
         case SHVI_R_X86_64_RELATIVE:
             break;
         case SHVI_R_X86_64_GLOB_DAT:
         case SHVI_R_X86_64_JUMP_SLOT:
-        case SHVI_R_X86_64_64:
+        case SHVI_R_X86_64_64: {
             out->name = sym_name(img, elf, sym, NULL);
+            uint64_t soff = img->symtab_off + (uint64_t)sym * img->syment;
+            if (in_bounds(soff, 24, img->len)) {
+                uint8_t st_info = elf[soff + 4];
+                out->weak = ((st_info >> 4) == STB_WEAK) ? 1 : 0;
+            }
             break;
+        }
         default:
             return -3;
     }
