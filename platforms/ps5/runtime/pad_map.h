@@ -38,6 +38,11 @@ extern "C" {
 #define SHVI_PAD_CROSS    0x00004000u
 #define SHVI_PAD_SQUARE   0x00008000u
 
+/* What the menu takes from the game while a script calls UI_DISABLE_MENU_CONTROLS (shvi/vi_ui.hpp):
+ * the d-pad and face buttons, like a PS4 menu disabling INPUT_FRONTEND_*. */
+#define SHVI_PAD_MENU_MASK (SHVI_PAD_UP | SHVI_PAD_DOWN | SHVI_PAD_LEFT | SHVI_PAD_RIGHT | SHVI_PAD_CROSS | \
+                            SHVI_PAD_CIRCLE | SHVI_PAD_SQUARE | SHVI_PAD_TRIANGLE)
+
 typedef void (*shvi_pad_emit_fn)(uint32_t vk, int is_down, void* user);
 
 /* Compares two button masks and emits a key event per mapped edge. Returns the number emitted. */

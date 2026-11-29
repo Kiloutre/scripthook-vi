@@ -107,7 +107,13 @@ function(shvi_add_mod name)
     # .dynsym so the loader can resolve them by name with shvi_elf_find_export. Without this the linker
     # keeps them out of the executable's dynamic symbol table and the mapper cannot find the entry point
     # (proven on hardware: the image mapped but "no shvi_ps5_runtime_start export").
-    target_link_options(${name} PRIVATE -Wl,--export-dynamic)
+    # Only the shvi_ps5_* symbols: --export-dynamic exported everything (~24,500 symbols, 4 MB of
+    # .dynsym/.dynstr), and GTA VI's mmap refused the resulting 7 MB image (proven on hardware).
+    target_link_options(${name} PRIVATE -Wl,--dynamic-list=${SHVI_ROOT}/platforms/ps5/runtime/exports.list)
+    set_property(TARGET ${name} APPEND PROPERTY LINK_DEPENDS ${SHVI_ROOT}/platforms/ps5/runtime/exports.list)
+    # The image is mapped into the game's few free MiB: optimise for size and drop unreferenced code/data.
+    target_compile_options(${name} PRIVATE -Os -ffunction-sections -fdata-sections)
+    target_link_options(${name} PRIVATE -Wl,--gc-sections)
     set(_dest ps5/shvi/mods)
   else()
     if(SHVI_PLATFORM STREQUAL "win64")

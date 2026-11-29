@@ -35,6 +35,8 @@ typedef struct {
     intptr_t   bp_addr;    /* breakpoint / return trampoline (ELF entry) */
     uint8_t    bp_orig;    /* original byte at bp_addr */
     intptr_t   scratch;    /* writable staging area in the target stack */
+    intptr_t   stack_top;  /* if set, remote calls run on this stack (a remote mmap) instead of the
+                            * borrowed thread's, which has only a few KiB left below `scratch` */
     int        attached;
     int        bp_set;
 } remote_ctx;

@@ -23,7 +23,7 @@
 #include "core/json.h"
 #include "core/native_table.h"
 #include "core/trampoline.h"
-#include "core/overlay_drawlist.h"
+#include "engine/draw.h"
 #include "core/host_info.h"
 #include "shvi/natives_vi.hpp"
 #include "shvi/vi_ui.hpp"
@@ -1676,51 +1676,9 @@ TEST(generated_natives_pack_entities_and_vectors_into_cells) {
     CHECK(n::PAD::IS_CONTROL_JUST_PRESSED(0, Joaat("INPUT_FRONTEND_ACCEPT")) && pushed[1] == Joaat("INPUT_FRONTEND_ACCEPT"));
 }
 
-// ------------------------------------------------------------------ overlay draw list (T7.1)
-TEST(drawlist_publish_moves_back_to_front) {
-    overlay::DrawList d;
-    d.AddRect(0.1f, 0.2f, 0.3f, 0.4f, 0xFF0000FFu);
-    d.AddText("hi", 0.5f, 0.5f, 0.35f, 0xFFFFFFFFu, 1);
-    CHECK(d.Front() && d.Front()->empty());
-    d.Publish();
-    auto f = d.Front();
-    CHECK(f->size() == 2);
-    if (f->size() == 2) {
-        CHECK((*f)[0].kind == overlay::DrawItem::Kind::Rect && (*f)[0].x == 0.1f && (*f)[0].rgba == 0xFF0000FFu);
-        CHECK((*f)[1].kind == overlay::DrawItem::Kind::Text && (*f)[1].text == "hi" && (*f)[1].align == 1);
-    }
-    d.Publish();
-    CHECK(d.Front()->empty());
-}
-
-TEST(drawlist_front_survives_publish) {
-    overlay::DrawList d;
-    d.AddRect(0.5f, 0, 0, 0, 1);
-    d.Publish();
-    auto f = d.Front();
-    std::uint64_t gen = d.Generation();
-    d.AddRect(0.7f, 0, 0, 0, 2);
-    d.AddRect(0.8f, 0, 0, 0, 3);
-    d.Publish();
-    CHECK(d.Generation() == gen + 1);
-    CHECK(f->size() == 1 && (*f)[0].x == 0.5f);
-    CHECK(d.Front()->size() == 2);
-}
-
-TEST(drawlist_clear_drops_pending) {
-    overlay::DrawList d;
-    d.AddRect(0.1f, 0.1f, 0.1f, 0.1f, 1);
-    d.Publish();
-    d.AddRect(0.2f, 0.2f, 0.2f, 0.2f, 1);
-    std::uint64_t gen = d.Generation();
-    d.Clear();
-    CHECK(d.Front()->empty() && d.Generation() == gen + 1);
-    d.Publish();
-    CHECK(d.Front()->empty());
-}
-
+// ------------------------------------------------------------------ shared draw list (engine/draw.h; the rest in tests/engine)
 TEST(drawlist_concurrent_no_torn_frames) {
-    overlay::DrawList d;
+    draw::DrawList d;
     std::atomic<bool> done{false};
     std::atomic<int> mismatches{0}, reads{0};
     std::thread consumer([&] {
@@ -1742,7 +1700,7 @@ TEST(drawlist_concurrent_no_torn_frames) {
     CHECK(d.Front()->size() == 9999 % 7 + 1);
 }
 
-// ------------------------------------------------------------------ UI_DRAW_* -> overlay draw list (T7.1)
+// ------------------------------------------------------------------ UI_DRAW_* -> shared draw list (T7.1)
 static void CallEngine(const EngineTable& t, const char* name, std::vector<std::uint64_t> args) {
     NativeTarget nt = t.Find(EngineHash(name));
     std::uint64_t ret[4] = {};
@@ -1754,14 +1712,14 @@ static void CallEngine(const EngineTable& t, const char* name, std::vector<std::
 }
 static EngineTable MakeUiDrawTable() {
     EngineTable t;
-    t.Bind<void(float, float, float, float, std::uint32_t)>(EngineHash("UI_DRAW_RECT"), &gta6::UiDrawRect);
+    t.Bind<void(float, float, float, float, std::uint32_t)>(EngineHash("UI_DRAW_RECT"), &draw::Rect);
     t.Bind<void(const char*, float, float, float, std::int32_t, std::uint32_t, std::int32_t)>(
-        EngineHash("UI_DRAW_TEXT"), &gta6::UiDrawText);
+        EngineHash("UI_DRAW_TEXT"), &draw::Text);
     return t;
 }
 
 TEST(ui_draw_adapters_fill_drawlist) {
-    auto& d = overlay::GlobalDrawList();
+    auto& d = draw::List();
     d.Clear();
     EngineTable t = MakeUiDrawTable();
     CallEngine(t, "UI_DRAW_RECT", {shvi_f2u(0.25f), shvi_f2u(0.5f), shvi_f2u(0.1f), shvi_f2u(0.2f), 0x11223344u});
@@ -1772,9 +1730,9 @@ TEST(ui_draw_adapters_fill_drawlist) {
     auto f = d.Front();
     CHECK(f->size() == 2);
     if (f->size() == 2) {
-        CHECK((*f)[0].kind == overlay::DrawItem::Kind::Rect && (*f)[0].x == 0.25f && (*f)[0].h == 0.2f &&
+        CHECK((*f)[0].kind == draw::Item::Kind::Rect && (*f)[0].x == 0.25f && (*f)[0].h == 0.2f &&
               (*f)[0].rgba == 0x11223344u);
-        CHECK((*f)[1].kind == overlay::DrawItem::Kind::Text && (*f)[1].text == "MENU" && (*f)[1].scale == 0.4f &&
+        CHECK((*f)[1].kind == draw::Item::Kind::Text && (*f)[1].text == "MENU" && (*f)[1].scale == 0.4f &&
               (*f)[1].align == 2 && (*f)[1].x == 0.9f);
     }
     // align is clamped to 0..2
@@ -1788,27 +1746,27 @@ TEST(ui_draw_adapters_fill_drawlist) {
 }
 
 TEST(ui_draw_text_null_and_long) {
-    auto& d = overlay::GlobalDrawList();
+    auto& d = draw::List();
     d.Clear();
-    gta6::UiDrawText(nullptr, 0.1f, 0.1f, 0.35f, 0, 0xFFFFFFFFu, 0);
+    draw::Text(nullptr, 0.1f, 0.1f, 0.35f, 0, 0xFFFFFFFFu, 0);
     d.Publish();
     CHECK(d.Front()->empty());
     std::string longText(5000, 'x');
-    gta6::UiDrawText(longText.c_str(), 0.1f, 0.1f, 0.35f, 0, 0xFFFFFFFFu, 0);
+    draw::Text(longText.c_str(), 0.1f, 0.1f, 0.35f, 0, 0xFFFFFFFFu, 0);
     d.Publish();
     CHECK(d.Front()->size() == 1 && d.Front()->at(0).text.size() == 5000);
     d.Clear();
 }
 
 TEST(ui_draw_cleared_when_gate_closes) {
-    auto& d = overlay::GlobalDrawList();
+    auto& d = draw::List();
     d.AddRect(0.1f, 0.1f, 0.1f, 0.1f, 1);
-    overlay::FinishTickDrawList(true);
+    draw::FinishTick(true);
     CHECK(d.Front()->size() == 1);
     d.AddRect(0.2f, 0.2f, 0.2f, 0.2f, 1);
-    overlay::FinishTickDrawList(false);
+    draw::FinishTick(false);
     CHECK(d.Front()->empty());
-    overlay::FinishTickDrawList(true);
+    draw::FinishTick(true);
     CHECK(d.Front()->empty());
 }
 

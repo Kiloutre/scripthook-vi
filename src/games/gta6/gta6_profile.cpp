@@ -47,6 +47,7 @@
 #include "games/gta6/vi_thread_context.h"
 #include "games/gta6/vi_ui_adapters.h"
 #include "core/native_table.h"
+#include "engine/draw.h"
 
 #include <unordered_map>
 #include "shvi/shvi.h"
@@ -899,7 +900,11 @@ std::uintptr_t EngineTlsBlock() {
 
 // T2.8: UI_DISABLE_MENU_CONTROLS, once DISABLE_CONTROL_ACTION is bound from the native table.
 rage::ViNativeHandler g_disableControlAction = nullptr;
-void UiDisableMenuControls() { gta6::DisableControls(g_disableControlAction); }
+class Gta6Controls final : public draw::Platform {
+public:
+    void DisableMenuControls() override { gta6::DisableControls(g_disableControlAction); }
+};
+Gta6Controls g_controls;
 
 std::uint64_t NowUs() {
     static LARGE_INTEGER freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
@@ -1279,12 +1284,12 @@ private:
     // T2.3: <game>\shvi\natives\<PE timestamp>.json, e.g. the repo's
     // crossmap/gta6_xbox_1.0.2.1.json installed as natives\1794606036.json.
     void LoadNativeTable(const HostInfo& host, const pe::Module& exe) {
-        // T7.1: the draw names go to the core's overlay draw list whether or not a native table loads.
-        engine_.Bind<void(float, float, float, float, std::uint32_t)>(EngineHash("UI_DRAW_RECT"), &gta6::UiDrawRect);
+        // T7.1: the draw names go to the shared draw list (engine/draw.h) whether or not a native table loads.
+        engine_.Bind<void(float, float, float, float, std::uint32_t)>(EngineHash("UI_DRAW_RECT"), &draw::Rect);
         engine_.Bind<void(const char*, float, float, float, std::int32_t, std::uint32_t, std::int32_t)>(
-            EngineHash("UI_DRAW_TEXT"), &gta6::UiDrawText);
+            EngineHash("UI_DRAW_TEXT"), &draw::Text);
         auto logUi = [] {
-            SHVI_LOG("gta6: UI_DISABLE_MENU_CONTROLS %s; UI_DRAW_RECT/UI_DRAW_TEXT bound to the overlay draw list",
+            SHVI_LOG("gta6: UI_DISABLE_MENU_CONTROLS %s; UI_DRAW_RECT/UI_DRAW_TEXT bound to the shared draw list",
                      g_disableControlAction ? "bound to DISABLE_CONTROL_ACTION" : "unbound");
         };
         std::wstring path = host.exeDir + L"\\shvi\\natives\\" + std::to_wstring(build_) + L".json";
@@ -1305,7 +1310,8 @@ private:
         NativeTarget dca = engine_.Find(EngineHash("DISABLE_CONTROL_ACTION"));
         if (dca.thunk == &detail::ViNativeThunk && dca.fn) {
             g_disableControlAction = reinterpret_cast<rage::ViNativeHandler>(dca.fn);
-            engine_.Bind<void()>(EngineHash("UI_DISABLE_MENU_CONTROLS"), &UiDisableMenuControls);
+            draw::SetPlatform(&g_controls);
+            engine_.Bind<void()>(EngineHash("UI_DISABLE_MENU_CONTROLS"), &draw::DisableMenuControls);
         }
         logUi();
     }

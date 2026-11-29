@@ -267,6 +267,21 @@ run_map_image(pid_t pid) {
         free(elf);
         return 7;
     }
+    /* Constructors and shvi_ps5_runtime_start (host, plugin load, the mod's setup) need far more stack
+     * than the few KiB left below the borrowed thread's scratch: give them their own 256 KiB (GTA VI has
+     * only ~3-4 MiB of mmap budget free after launch, proven on hardware). It stays mapped (the runtime may
+     * keep pointers into frames it created there). */
+    const size_t kCallStack = 256u << 10;
+    int sok = 0;
+    int64_t stk = remote_mmap(&c, kCallStack, PROT_READ | PROT_WRITE, &sok);
+    if (!sok) {
+        remote_end(&c);
+        notify("shvi: map-image: no stack for the start call");
+        free(elf);
+        return 8;
+    }
+    c.stack_top = (intptr_t)(stk + (int64_t)kCallStack - 64);
+
     int irc = shvi_image_run_init(&c, &m, &img);
     int64_t rc_start = -1;
     if (irc == 0) {

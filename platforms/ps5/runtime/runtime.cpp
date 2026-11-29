@@ -2,6 +2,7 @@
 // desktop: the PS5-only parts are behind SHVI_PLATFORM_PS5.
 #include "runtime.h"
 
+#include "draw.h"
 #include "engine/host.h"
 #include "pad_map.h"
 
@@ -38,6 +39,10 @@ std::FILE* g_logFile = nullptr;
 bool g_stdout = false;
 std::mutex g_logMutex;
 std::uint32_t g_pad = 0;
+std::uint64_t g_lastFrameId = ~0ull;
+shvi::ps5::PadClaim g_claim;                // UI_DISABLE_MENU_CONTROLS -> the pad hook
+shvi::engine::NullNatives g_noNatives;      // until a PS5 native table exists
+shvi::ps5::DrawNatives g_natives(g_noNatives);  // the menu goes to the shared draw::List()
 
 void LogLine(const char* line) {
     std::lock_guard lock(g_logMutex);
@@ -75,7 +80,10 @@ extern "C" int shvi_ps5_runtime_start(const shvi_ps5_runtime_config* cfg) {
     hc.platform = "ps5";
     hc.log = &LogLine;
     hc.ownerOf = [](void*) -> void* { return &g_owner; };
-    // natives: none bound until a PS5 profile and native table exist (NullNatives, every call returns 0)
+    // natives: the UI_* draw names are answered here (draw.h); the rest return 0 until a PS5 profile and
+    // native table exist
+    hc.natives = &g_natives;
+    shvi::draw::SetPlatform(&g_claim);
     g_host = std::make_unique<Host>(hc);
     g_host->Log("ScriptHook VI PS5 runtime: ABI %d.%d, platform %s", SHVI_ABI_MAJOR, SHVI_ABI_MINOR,
                 SHVI_PLATFORM_NAME);
@@ -86,13 +94,33 @@ extern "C" int shvi_ps5_runtime_start(const shvi_ps5_runtime_config* cfg) {
 }
 
 extern "C" void shvi_ps5_runtime_frame(void) {
-    if (g_host) g_host->Frame();
+    if (!g_host) return;
+    g_host->Frame();
+    // What the scripts drew this frame goes to the flip thread; after the online guard latched the
+    // menu disappears instead of staying frozen on screen.
+    shvi::draw::FinishTick(!g_host->Blocked());
+    g_claim.EndFrame();
 }
 
-extern "C" void shvi_ps5_runtime_pad(std::uint32_t buttons) {
-    if (!g_host) return;
+extern "C" void shvi_ps5_runtime_frame_at(std::uint64_t frame_id) {
+    // A hook inside a function the game calls several times per frame (a PS4 menu patches
+    // IS_PLAYER_ONLINE and gates on GET_FRAME_COUNT the same way) must not tick scripts more than once.
+    if (frame_id == g_lastFrameId) return;
+    g_lastFrameId = frame_id;
+    shvi_ps5_runtime_frame();
+}
+
+extern "C" std::uint32_t shvi_ps5_runtime_pad(std::uint32_t buttons) {
+    if (!g_host) return buttons;
     shvi_ps5_pad_edges(g_pad, buttons, &EmitKey, nullptr);
     g_pad = buttons;
+    return g_claim.Claimed() ? buttons & ~SHVI_PAD_MENU_MASK : buttons;
+}
+
+extern "C" int shvi_ps5_runtime_draw(const shvi_ps5_surface* surface) {
+    if (!surface) return 0;
+    std::shared_ptr<const shvi::draw::Frame> frame = shvi::draw::List().Front();  // kept alive while drawing
+    return frame->empty() ? 0 : shvi::ps5::Rasterize(*frame, *surface);
 }
 
 extern "C" void shvi_ps5_runtime_block(const char* why) {
@@ -114,6 +142,9 @@ extern "C" void shvi_ps5_runtime_stop(void) {
     g_host->Scripts().Tick();  // reap the mod's scripts
     g_host->Log("runtime stopped");
     g_host.reset();
+    shvi::draw::List().Clear();
+    shvi::draw::SetPlatform(nullptr);
+    g_lastFrameId = ~0ull;
     if (g_logFile) {
         std::fclose(g_logFile);
         g_logFile = nullptr;

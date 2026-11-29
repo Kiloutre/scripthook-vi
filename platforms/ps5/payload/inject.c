@@ -21,6 +21,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -164,7 +165,7 @@ remote_call(remote_ctx *c, intptr_t fn,
 
     /* 16-byte align, then push the trampoline as the return address so that
      * after `fn` returns we land on the int3 (SysV: rsp%16==8 on entry). */
-    uint64_t sp = (uint64_t)(c->scratch - 0x200);
+    uint64_t sp = c->stack_top ? (uint64_t)c->stack_top : (uint64_t)(c->scratch - 0x200);
     sp &= ~(uint64_t)0xF;
     sp -= 8;
     if (target_write(c->pid, &c->bp_addr, (intptr_t)sp, 8)) {
@@ -189,6 +190,15 @@ remote_call(remote_ctx *c, intptr_t fn,
 
     struct reg after;
     if (sys_ptrace(PT_GETREGS, c->pid, (caddr_t)&after, 0)) {
+        *ok = 0;
+        return -1;
+    }
+    /* A return lands on the int3 at bp_addr (rip = bp_addr + 1, SIGTRAP). Anything else (a fault in
+     * the callee, another signal) is a failed call: rax is then garbage, not a return value. */
+    if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP || after.r_rip != c->bp_addr + 1) {
+        klog_printf("shvi: remote call %#lx did not return: status %#x sig %d rip %#lx rsp %#lx\n",
+                    (unsigned long)fn, status, WIFSTOPPED(status) ? WSTOPSIG(status) : -1,
+                    (unsigned long)after.r_rip, (unsigned long)after.r_rsp);
         *ok = 0;
         return -1;
     }
@@ -230,6 +240,8 @@ remote_mmap(remote_ctx *c, size_t len, int prot, int *ok) {
     int64_t addr = remote_call(c, fn, 0, len, (uint64_t)prot,
                                MAP_ANONYMOUS | MAP_PRIVATE, (uint64_t)-1, 0, &rok);
     if (!rok || addr == -1 || addr == 0) {
+        klog_printf("shvi: remote mmap(len %#zx, prot %d) -> call ok %d, addr %#llx\n", len, prot, rok,
+                    (unsigned long long)addr);
         return -1;
     }
     *ok = 1;
