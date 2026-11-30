@@ -218,10 +218,6 @@ All commands run in `../analysis/nativedb`. `py -I` is the system Python 3; `ida
 
 Steps 4 to 9 are deterministic: the same inputs give the same bytes.
 
-When regenerating the SDK, preserve the packing for `0xAE4D2A87E110B846`. Its two quaternion
-arguments use both halves of the second cell (`z` and `w`). The SDK wrapper uses the existing
-`Vec3` type and packs its fourth field for this native.
-
 On a new build: rerun `shvi_nativedb census`, steps 1 to 7, then compare. If hashes are stable across
 builds (not known yet), names carry over by hash and the layout check re-validates them for free. The
 resolver RVAs in `typing_stage.py` (`RESOLVERS`) are per build: `n03_resolvers.py` finds them again.
