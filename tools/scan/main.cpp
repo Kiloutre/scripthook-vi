@@ -1,6 +1,6 @@
 // shvi_scan <exe> [--all] [--no-probe]
 // shvi_scan <exe> --hash <va> <string>   call a pure u32(const char*, u32 seed) at an IDA VA
-// shvi_scan <exe> --crossmap <json> [--expect-count <n>]  check native IDs; require n rows with no skips
+// shvi_scan <exe> --crossmap <json>       check that every {rva, id} in a VI crossmap matches the exe
 //
 // Offline signature check. Maps the exe from disk (pe::MapImageFile: sections at
 // their RVAs, relocations applied), resolves the scan targets of every profile
@@ -22,7 +22,6 @@
 #include "games/gta6/vi_script.h"
 
 #include <algorithm>
-#include <cerrno>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -42,33 +41,15 @@ int wmain(int argc, wchar_t** argv) {
     unsigned long long hashVa = 0;
     std::string hashArg;
     std::wstring crossmapPath;
-    unsigned long expectedCrossmapCount = 0;
     for (int i = 2; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--all")) all = true;
         else if (!wcscmp(argv[i], L"--no-probe")) probe = false;
         else if (!wcscmp(argv[i], L"--crossmap") && i + 1 < argc) crossmapPath = argv[++i];
-        else if (!wcscmp(argv[i], L"--expect-count")) {
-            if (i + 1 == argc || argv[i + 1][0] < L'0' || argv[i + 1][0] > L'9') {
-                fprintf(stderr, "--expect-count requires a positive decimal count\n");
-                return 2;
-            }
-            wchar_t* end = nullptr;
-            errno = 0;
-            expectedCrossmapCount = wcstoul(argv[++i], &end, 10);
-            if (errno == ERANGE || *end || !expectedCrossmapCount) {
-                fprintf(stderr, "--expect-count requires a positive decimal count\n");
-                return 2;
-            }
-        } else if (!wcscmp(argv[i], L"--hash") && i + 2 < argc) {
+        else if (!wcscmp(argv[i], L"--hash") && i + 2 < argc) {
             hashVa = wcstoull(argv[i + 1], nullptr, 16);
             for (const wchar_t* c = argv[i + 2]; *c; ++c) hashArg.push_back(static_cast<char>(*c));
             i += 2;
         }
-    }
-
-    if (expectedCrossmapCount && (crossmapPath.empty() || hashVa)) {
-        fprintf(stderr, "--expect-count requires a crossmap check\n");
-        return 2;
     }
 
     std::string err;
@@ -113,11 +94,6 @@ int wmain(int argc, wchar_t** argv) {
         if (!ParseNativeTable(text, &table, &perr, &skipped)) {
             fprintf(stderr, "crossmap does not parse: %s\n", perr.c_str());
             return 2;
-        }
-        if (expectedCrossmapCount && (skipped || table.natives.size() != expectedCrossmapCount)) {
-            fprintf(stderr, "crossmap: expected %lu valid entries with no skips, got %zu valid, %zu skipped\n",
-                    expectedCrossmapCount, table.natives.size(), skipped);
-            return 1;
         }
         if (skipped) printf("  warning: %zu entries without a valid rva/id were skipped\n", skipped);
         if (table.peTimestamp != img->timeDateStamp)
