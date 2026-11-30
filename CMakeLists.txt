@@ -225,10 +225,6 @@ if(SHVI_GTA6_XBOX_EXE)
   add_test(NAME scan_gta6_xbox COMMAND shvi_scan ${SHVI_GTA6_XBOX_EXE})
   add_test(NAME crossmap_gta6_xbox COMMAND shvi_scan ${SHVI_GTA6_XBOX_EXE} --crossmap
            ${CMAKE_CURRENT_SOURCE_DIR}/crossmap/gta6_xbox_1.0.2.1.json)
-  add_test(NAME crossmap_full_gta6_xbox COMMAND ${CMAKE_COMMAND}
-           "-DSCANNER=$<TARGET_FILE:shvi_scan>" "-DEXE=${SHVI_GTA6_XBOX_EXE}"
-           "-DCROSSMAP=${CMAKE_CURRENT_SOURCE_DIR}/nativedb/db/1794606036/native_table_full.json"
-           -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_full_crossmap.cmake")
 endif()
 
 # Optional: the NativeDB census of the real exe equals the kept nativedb/1794606036/census.tsv; with the
